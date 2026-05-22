@@ -1,68 +1,52 @@
-#!/usr/bin/env bash
-# check-grok-acp-patches.sh — Verify ACPX runtime hot patches for Grok ACP compatibility
-# Run after OpenClaw or @openclaw/acpx updates
-
+#!/bin/bash
+# Verify the local Grok ACP hot patches that OpenClaw npm updates can overwrite.
 set -euo pipefail
 
-PASS=0
-FAIL=0
+OPENCLAW_DIST="${OPENCLAW_DIST:-$HOME/.npm-global/lib/node_modules/openclaw/dist}"
+ACPX_DIST="${ACPX_DIST:-$HOME/.openclaw/npm/node_modules/@openclaw/acpx/dist}"
 
-check_patch() {
-    local file="$1"
-    local pattern="$2"
-    local label="$3"
-    
-    if [ ! -f "$file" ]; then
-        echo "❌ $label — file not found: $file"
-        FAIL=$((FAIL + 1))
-        return
-    fi
-    
-    if grep -q "$pattern" "$file" 2>/dev/null; then
-        echo "✅ $label — patch present"
-        PASS=$((PASS + 1))
-    else
-        echo "❌ $label — patch MISSING"
-        FAIL=$((FAIL + 1))
-    fi
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
 }
 
-echo "=== Grok ACP Patch Verification ==="
-echo ""
+find_one() {
+  local pattern="$1"
+  local label="$2"
+  local file
+  file=$(ls -t $pattern 2>/dev/null | head -n 1 || true)
+  [ -n "$file" ] || fail "missing $label bundle matching $pattern"
+  printf "%s" "$file"
+}
 
-# Find the active ACPX runtime bundle
-ACPX_DIR="${HOME}/.openclaw/npm/node_modules/@openclaw/acpx/dist"
-if [ ! -d "$ACPX_DIR" ]; then
-    ACPX_DIR="${HOME}/.npm-global/lib/node_modules/openclaw/node_modules/@openclaw/acpx/dist"
-fi
+find_matching() {
+  local pattern="$1"
+  local label="$2"
+  local regex="$3"
+  local file
+  file=$(rg -l "$regex" $pattern 2>/dev/null | head -n 1 || true)
+  [ -n "$file" ] || fail "missing $label bundle matching $pattern with $regex"
+  printf "%s" "$file"
+}
 
-RUNTIME_FILE=$(find "$ACPX_DIR" -name "runtime-*.js" 2>/dev/null | head -1)
-STORE_FILE=$(find "${HOME}/.npm-global/lib/node_modules/openclaw/dist" -name "store-*.js" 2>/dev/null | head -1)
-ACPSAWN_FILE=$(find "${HOME}/.npm-global/lib/node_modules/openclaw/dist" -name "acp-spawn-*.js" 2>/dev/null | head -1)
-MAINTENANCE_FILE=$(find "${HOME}/.npm-global/lib/node_modules/openclaw/dist" -name "task-registry.maintenance-*.js" 2>/dev/null | head -1)
+STORE_FILE=$(find_matching "$OPENCLAW_DIST/store-*.js" "OpenClaw store" "updateSessionStoreEntry")
+SPAWN_FILE=$(find_matching "$OPENCLAW_DIST/acp-spawn-*.js" "OpenClaw acp-spawn" "initializeAcpSpawnRuntime")
+TASK_MAINT_FILE=$(find_matching "$OPENCLAW_DIST/task-registry.maintenance-*.js" "OpenClaw task-registry maintenance" "closeAcpSession")
+MANAGER_FILE=$(find_matching "$OPENCLAW_DIST/manager-*.js" "OpenClaw ACP manager" "resolveMissingMetaError")
+RUNTIME_FILE=$(find_one "$ACPX_DIST/runtime-*.js" "ACPX runtime")
 
-echo "Checking runtime bundle..."
-check_patch "$RUNTIME_FILE" "timeout.*timeout_seconds" "setConfigOption timeout guard"
+rg -q 'previousAcp = existing\.acp \?\? null' "$STORE_FILE" || fail "store patch missing previousAcp capture in $STORE_FILE"
+rg -q 'next = \{ \.\.\.next, acp: previousAcp \}' "$STORE_FILE" || fail "store patch missing ACP preservation guard in $STORE_FILE"
+rg -q 'acp: pendingAcpMeta' "$SPAWN_FILE" || fail "acp-spawn patch missing pending ACP metadata write in $SPAWN_FILE"
+rg -q 'clearMeta: false' "$TASK_MAINT_FILE" || fail "task maintenance patch still clears ACP metadata in $TASK_MAINT_FILE"
+rg -q 'recoverAcpMetaFromSessionKey' "$MANAGER_FILE" || fail "ACP manager missing stale metadata recovery in $MANAGER_FILE"
+rg -q 'mode: "oneshot"' "$MANAGER_FILE" || fail "ACP manager recovery missing oneshot mode in $MANAGER_FILE"
+rg -q 'key === "timeout" \|\| key === "timeout_seconds"' "$RUNTIME_FILE" || fail "ACPX runtime missing timeout guard in $RUNTIME_FILE"
+rg -q 'key === "reasoning_effort"' "$RUNTIME_FILE" || fail "ACPX runtime missing non-Codex reasoning guard in $RUNTIME_FILE"
 
-echo ""
-echo "Checking store bundle..."
-check_patch "$STORE_FILE" "existing.acp" "Session store ACP metadata preservation"
-
-echo ""
-echo "Checking acp-spawn bundle..."
-check_patch "$ACPSAWN_FILE" "entry.acp" "ACP spawn metadata write"
-
-echo ""
-echo "Checking maintenance bundle..."
-check_patch "$MAINTENANCE_FILE" "clearMeta.*false" "Task maintenance metadata retention"
-
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed ==="
-
-if [ "$FAIL" -gt 0 ]; then
-    echo "⚠️  Some patches are missing. Reapply before testing Grok ACP sessions."
-    exit 1
-else
-    echo "All patches verified. Grok ACP should work correctly."
-    exit 0
-fi
+echo "PASS: Grok ACP hot patches present"
+echo "store: $STORE_FILE"
+echo "acp-spawn: $SPAWN_FILE"
+echo "task-maintenance: $TASK_MAINT_FILE"
+echo "manager: $MANAGER_FILE"
+echo "acpx-runtime: $RUNTIME_FILE"

@@ -188,7 +188,7 @@ ACP -32601 Method not found
 
 That does not mean Grok auth is broken. Direct ACP can still work. The issue is OpenClaw forwarding config options that Grok ACP does not support.
 
-## The Local Hot Patch
+## Local Hot Patches
 
 The installed ACPX runtime file was patched here:
 
@@ -224,11 +224,28 @@ if (!isCodexAcpCommand(command)) {
 
 That keeps OpenClaw-side runtime settings from being sent to Grok as unsupported ACP calls.
 
+OpenClaw also needs session-metadata hot patches so webchat follow-ups can find ACP metadata after completion, cleanup, maintenance sweeps, and restarts:
+
+- **Store bundle:** preserve existing `entry.acp` inside `updateSessionStoreEntry()` when a patch omits ACP metadata.
+- **ACP spawn bundle:** write pending `entry.acp` metadata before `initializeSession()`.
+- **Task maintenance bundle:** close/discard runtime state with `clearMeta: false` so cleanup does not erase OpenClaw registry metadata.
+- **ACP manager bundle:** recover minimal metadata for stale `agent:*:acp:*` session keys instead of failing with `ACP_SESSION_INIT_FAILED`.
+
+Current v2026.5.20 bundle examples:
+
+```text
+~/.npm-global/lib/node_modules/openclaw/dist/store-8Ap-LawL.js
+~/.npm-global/lib/node_modules/openclaw/dist/acp-spawn-CrNRwS0r.js
+~/.npm-global/lib/node_modules/openclaw/dist/task-registry.maintenance-C0869Y8U.js
+~/.npm-global/lib/node_modules/openclaw/dist/manager-D45rTaxR.js
+~/.openclaw/npm/node_modules/@openclaw/acpx/dist/runtime-QqpvXys6.js
+```
+
 ## Important Warning
 
-This is a `node_modules` hot patch.
+These are `node_modules` hot patches.
 
-That means an OpenClaw or `@openclaw/acpx` update may overwrite it. After updates, re-check the runtime file or upstream the fix properly.
+That means an OpenClaw or `@openclaw/acpx` update may overwrite them. After updates, run the verifier and a live follow-up smoke before trusting Grok ACP persistence.
 
 A better upstream fix would be capability-aware ACP config forwarding:
 
@@ -301,19 +318,24 @@ Note the spelling distinction:
 
 ## Working Final State
 
-The verified working state (May 2026):
+The verified working state (May 2026, OpenClaw v2026.5.20):
 
 - `xai` OpenClaw API provider removed to avoid accidental API usage.
 - Grok-backed agents route through `grok-cli/grok-build`.
 - ACPX has a `grok` target that starts `grok agent stdio`.
 - ACP runtime compatibility patch is active.
+- Store, acp-spawn, task-maintenance, and ACP manager metadata patches are active.
 - Gateway restart completed successfully.
 - Normal Grok CLI route passed.
 - Grok ACP route passed.
 - Explicit `model: "grok-build"` ACP route passed.
-- Multi-turn ACP sessions verified (6+ follow-ups, post-maintenance, post-restart).
-- Session metadata preserved across maintenance sweeps and restarts.
+- Previously failed v2026.5.20 Grok ACP session recovered and accepted a follow-up.
+- Fresh session passed initial turn, immediate follow-ups, later follow-up after a >75s maintenance window, and post-restart follow-up.
+- Session registry `entry.acp` metadata persisted across maintenance sweeps and restarts.
+- Parent review sent an additional same-session follow-up and received `GROK_ACP_V520_PARENT_REVIEW_FOLLOWUP_OK`.
 - Grok-backed agents in squad: Elon ⚡, Frozone 🧊, Voyd 🌀, Edna ✂️.
+
+Note: OpenClaw webchat ACP runs are effectively oneshot-per-turn. The verified requirement is that OpenClaw keeps enough ACP metadata in the registry to route later follow-up turns correctly.
 
 ## Critical Lesson: Dispatch Grok Agents via ACP, Not CLI Subagent Route
 
@@ -335,15 +357,15 @@ The `grok-cli/grok-build` model route works for direct agent turns (e.g., `openc
 
 ## Hot Patch Maintenance
 
-The ACPX runtime patch is a `node_modules` edit. It will be overwritten by:
+The Grok ACP patches are `node_modules` edits. They can be overwritten by:
 - `npm update @openclaw/acpx`
 - OpenClaw package updates
 - `npm install` in the OpenClaw directory
 
 After any such update:
-1. Check if the patch guards are still present in the active runtime bundle
-2. If missing, reapply the patch
-3. Run the smoke tests above to verify
+1. Run `bash scripts/check-grok-acp-patches.sh`.
+2. If any signature is missing, reapply the relevant patch before testing Grok ACP follow-ups.
+3. Run a live Grok ACP initial turn, immediate follow-up, later follow-up after task maintenance, and post-restart follow-up if the session stays healthy.
 
 A post-update verification script is maintained at:
 ```
